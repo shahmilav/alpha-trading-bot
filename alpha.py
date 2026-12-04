@@ -687,7 +687,10 @@ class AlphaEngine:
         account = self.api.account()
         holdings = {h["stock_symbol"].upper(): h for h in self.api.portfolio()}
         pending = self.api.pending()
-        pending_by_sym = {str(t.get("stock_symbol") or "").upper(): t for t in pending}
+        pending_action = {
+            str(t.get("stock_symbol") or "").upper(): str(t.get("action") or "").upper()
+            for t in pending
+        }
         cash = int(account["cash"])
         nav = int(account["value"]) or 1
 
@@ -724,7 +727,8 @@ class AlphaEngine:
             )
         )
 
-        # Honour stops first. They override the target book.
+        # Honour stops first (they override the target book), then keep
+        # running winners that fell out of the rank this tick.
         forced_exits: set[str] = set()
         for symbol, holding in list(holdings.items()):
             q = quotes.get(symbol)
@@ -735,16 +739,12 @@ class AlphaEngine:
                 print(f"  {symbol}: {why} from {cents(self.state.peaks.get(symbol, q.price))}")
                 forced_exits.add(symbol)
                 targets.pop(symbol, None)
-
-        # Keep running winners that fell out of the rank this tick.
-        for symbol, holding in holdings.items():
-            q = quotes.get(symbol)
-            if not q or symbol in forced_exits:
                 continue
             if self.keep_winner(holding, q, symbol in targets):
                 current_w = int(holding["total_value"]) / nav
                 targets.setdefault(symbol, min(current_w, MAX_NAME_WEIGHT))
 
+        min_delta = max(MIN_TRADE_CENTS, nav * REBALANCE_BPS // 10_000)
         keep_pending: set[tuple[str, str]] = set()
         # Sells first so buys have cash. Snapshot: a full fill pops the name.
         for symbol, holding in list(holdings.items()):
@@ -759,7 +759,7 @@ class AlphaEngine:
                 qty = owned
             else:
                 delta = owned_value - target_value
-                if delta < max(MIN_TRADE_CENTS, nav * REBALANCE_BPS // 10_000):
+                if delta < min_delta:
                     continue
                 if target_w <= 0:
                     qty = owned
@@ -767,7 +767,7 @@ class AlphaEngine:
                     qty = min(owned, max(1, delta // q.price))
             if qty <= 0:
                 continue
-            if symbol in pending_by_sym and str(pending_by_sym[symbol].get("action")).upper() == "SELL":
+            if pending_action.get(symbol) == "SELL":
                 keep_pending.add((symbol, "SELL"))
                 continue
             status, body = self.api.sell(symbol, qty)
@@ -798,15 +798,13 @@ class AlphaEngine:
             owned_value = int(holding["total_value"]) if holding else owned * q.price
             target_value = int(nav * target_w)
             delta = target_value - owned_value
-            if delta < max(MIN_TRADE_CENTS, nav * REBALANCE_BPS // 10_000):
-                continue
-            if not allow_new and owned == 0:
+            if delta < min_delta:
                 continue
             budget = min(delta, cash)
             qty = budget // q.price
             if qty <= 0:
                 continue
-            if symbol in pending_by_sym and str(pending_by_sym[symbol].get("action")).upper() == "BUY":
+            if pending_action.get(symbol) == "BUY":
                 keep_pending.add((symbol, "BUY"))
                 continue
 
