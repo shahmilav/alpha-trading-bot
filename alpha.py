@@ -290,10 +290,7 @@ def _json_or_text(response: requests.Response) -> Any:
 class Quote:
     symbol: str
     price: int
-    prev_close: int
     day_bps: int
-    name: str
-    kind: str
 
 
 @dataclass
@@ -307,10 +304,8 @@ class YahooStats:
 @dataclass
 class Score:
     symbol: str
-    raw: float
     z: float
     day_bps: int
-    roc_bps: float
     bounce: bool
 
 
@@ -323,15 +318,9 @@ class EngineState:
     yahoo_cursor: int = 0
 
     def history(self, symbol: str) -> deque[tuple[float, int]]:
-        buf = self.samples.get(symbol)
-        if buf is None:
-            buf = deque(maxlen=240)
-            self.samples[symbol] = buf
-        return buf
+        return self.samples.setdefault(symbol, deque(maxlen=240))
 
     def record(self, symbol: str, price: int) -> None:
-        if price <= 0:
-            return
         self.history(symbol).append((time.time(), price))
 
     def dump(self) -> dict:
@@ -439,8 +428,6 @@ def zscores(values: dict[str, float]) -> dict[str, float]:
         return {}
     xs = list(values.values())
     mu = statistics.fmean(xs)
-    if len(xs) < 2:
-        return {k: 0.0 for k in values}
     sd = statistics.pstdev(xs)
     if sd < 1e-9:
         return {k: 0.0 for k in values}
@@ -541,10 +528,7 @@ class AlphaEngine:
             q = Quote(
                 symbol=symbol,
                 price=price,
-                prev_close=int(raw.get("previous_close") or 0),
                 day_bps=int(raw.get("day_change_percent") or 0),
-                name=str(raw.get("long_name") or symbol),
-                kind=str(raw.get("instrument_type") or ""),
             )
             quotes[symbol] = q
             self.state.record(symbol, price)
@@ -572,32 +556,22 @@ class AlphaEngine:
 
     def score_universe(self, quotes: dict[str, Quote]) -> dict[str, Score]:
         raw: dict[str, float] = {}
-        roc: dict[str, float] = {}
         for symbol, q in quotes.items():
-            roc_bps = self.short_roc_bps(symbol)
-            roc[symbol] = roc_bps
             y = self.state.yahoo.get(symbol)
             mom5 = y.mom_5d_bps if y else 0.0
             near_high = y.dist_20d_high_bps if y else 0.0
             # Intraday relative strength dominates; multi-day trend is a tilt.
             raw[symbol] = (
                 0.48 * q.day_bps
-                + 0.22 * roc_bps
+                + 0.22 * self.short_roc_bps(symbol)
                 + 0.18 * mom5
                 + 0.12 * near_high
             )
         zs = zscores(raw)
-        out: dict[str, Score] = {}
-        for symbol, q in quotes.items():
-            out[symbol] = Score(
-                symbol=symbol,
-                raw=raw[symbol],
-                z=zs.get(symbol, 0.0),
-                day_bps=q.day_bps,
-                roc_bps=roc[symbol],
-                bounce=self.bouncing(symbol),
-            )
-        return out
+        return {
+            s: Score(symbol=s, z=zs.get(s, 0.0), day_bps=q.day_bps, bounce=self.bouncing(s))
+            for s, q in quotes.items()
+        }
 
     def regime(self, quotes: dict[str, Quote]) -> str:
         if not quotes:
@@ -649,9 +623,7 @@ class AlphaEngine:
             (s for s in scores.values() if s.day_bps <= -180 and s.symbol not in leaders),
             key=lambda s: s.day_bps,
         )
-        for s in dumps[:2]:
-            if s.symbol not in leaders:
-                leaders.append(s.symbol)
+        leaders.extend(s.symbol for s in dumps[:2])
         return leaders[:n]
 
     def target_weights(self, regime: str, picks: list[str], scores: dict[str, Score]) -> dict[str, float]:
@@ -695,9 +667,6 @@ class AlphaEngine:
 
     def should_stop(self, holding: dict, quote: Quote) -> str | None:
         symbol = quote.symbol
-        qty = int(holding["quantity"])
-        if qty <= 0 or quote.price <= 0:
-            return None
         cost = int(holding.get("purchase_price") or 0)
         peak = max(self.state.peaks.get(symbol, quote.price), quote.price, cost)
         self.state.peaks[symbol] = peak
