@@ -40,18 +40,7 @@ def load_dotenv(path: Path) -> None:
 
 
 def cents(amount: int) -> str:
-    sign = "-" if amount < 0 else ""
-    amount = abs(int(amount))
-    return f"{sign}${amount // 100:,}.{amount % 100:02d}"
-
-
-def pct(bps: int) -> str:
-    """day_change_percent from the API is already in basis points."""
-    return f"{bps / 100:+.2f}%"
-
-
-def now_ny() -> datetime:
-    return datetime.now(NY)
+    return f"{'-' if amount < 0 else ''}${abs(amount) // 100:,}.{abs(amount) % 100:02d}"
 
 
 class BotError(RuntimeError):
@@ -181,13 +170,13 @@ def quotes(api: StockSim) -> dict[str, dict]:
 
 
 def winner_of(book: dict[str, dict]) -> str:
-    """Highest day return. Earlier name wins a tie so the pick stays stable."""
-    return max(NAMES, key=lambda symbol: (book[symbol]["day_bps"], -NAMES.index(symbol)))
+    """Highest day return. max returns the first name on a tie (NAMES order)."""
+    return max(NAMES, key=lambda symbol: book[symbol]["day_bps"])
 
 
 def tick(api: StockSim) -> int:
     if not api.market_open():
-        print(f"{now_ny():%H:%M:%S} ET  market closed — waiting.")
+        print(f"{datetime.now(NY):%H:%M:%S} ET  market closed — waiting.")
         return POLL_CLOSED_SECONDS
 
     book = quotes(api)
@@ -196,8 +185,10 @@ def tick(api: StockSim) -> int:
         return POLL_OPEN_SECONDS
 
     winner = winner_of(book)
-    ranked = "  ".join(f"{symbol} {pct(book[symbol]['day_bps'])}" for symbol in NAMES)
-    print(f"{now_ny():%H:%M:%S} ET  {ranked}  -> hold {winner}")
+    ranked = "  ".join(
+        f"{symbol} {book[symbol]['day_bps'] / 100:+.2f}%" for symbol in NAMES
+    )
+    print(f"{datetime.now(NY):%H:%M:%S} ET  {ranked}  -> hold {winner}")
 
     holdings = {
         str(h.get("stock_symbol") or "").upper(): h
