@@ -211,10 +211,7 @@ class StockSim:
                     return None
                 raise BotError(f"{method} {path} -> {response.status_code}")
 
-            try:
-                body = response.json()
-            except json.JSONDecodeError:
-                body = response.text
+            body = _json_or_text(response)
 
             if not response.ok:
                 raise BotError(f"{method} {path} -> {response.status_code}: {body}")
@@ -555,17 +552,17 @@ class AlphaEngine:
             for s, q in quotes.items()
         }
 
-    def regime(self, quotes: dict[str, Quote]) -> str:
+    def regime(self, quotes: dict[str, Quote]) -> tuple[str, float, float]:
         if not quotes:
-            return "MIXED"
+            return "MIXED", 0.0, 0.0
         days = [q.day_bps for q in quotes.values()]
         median = statistics.median(days)
         breadth = sum(1 for d in days if d > 0) / len(days)
         if median >= 55 and breadth >= 0.55:
-            return "RISK_ON"
+            return "RISK_ON", median, breadth
         if median <= -110 or breadth <= 0.32:
-            return "PANIC"
-        return "MIXED"
+            return "PANIC", median, breadth
+        return "MIXED", median, breadth
 
     def picks(self, regime: str, scores: dict[str, Score]) -> list[str]:
         ranked = sorted(scores.values(), key=lambda s: s.z, reverse=True)
@@ -709,21 +706,17 @@ class AlphaEngine:
             return POLL_OPEN_SECONDS
 
         scores = self.score_universe(quotes)
-        regime = self.regime(quotes)
+        regime, median, breadth = self.regime(quotes)
         pick_list = self.picks(regime, scores)
         targets = self.target_weights(regime, pick_list, scores)
 
-        size_scale = 0.55 if phase == "open_auction" else 1.0
-        if size_scale < 1.0:
-            targets = {s: w * size_scale for s, w in targets.items()}
+        if phase == "open_auction":
+            targets = {s: w * 0.55 for s, w in targets.items()}
         allow_new = phase != "late"
         if not allow_new:
             # Late session: only manage what we already own.
             targets = {s: w for s, w in targets.items() if s in holdings}
 
-        days = [q.day_bps for q in quotes.values()]
-        median = statistics.median(days)
-        breadth = sum(1 for d in days if d > 0) / len(days)
         print(
             f"{datetime.now(NY):%H:%M:%S} ET  {regime} {phase}  "
             f"value={cents(nav)}  cash={cents(cash)}  "
