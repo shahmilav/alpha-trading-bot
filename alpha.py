@@ -149,9 +149,7 @@ def load_dotenv(path: Path) -> None:
 
 
 def cents(amount: int) -> str:
-    sign = "-" if amount < 0 else ""
-    amount = abs(int(amount))
-    return f"{sign}${amount // 100:,}.{amount % 100:02d}"
+    return f"{'-' if amount < 0 else ''}${abs(amount) // 100:,}.{abs(amount) % 100:02d}"
 
 
 class BotError(RuntimeError):
@@ -206,7 +204,7 @@ class StockSim:
                 time.sleep(delay)
                 continue
 
-            if response.status_code == 204 or not response.content:
+            if not response.content:
                 if response.ok:
                     return None
                 raise BotError(f"{method} {path} -> {response.status_code}")
@@ -398,7 +396,7 @@ class YahooTape:
                 l = lows[i] if i < len(lows) else closes[i]
                 pc = closes[i - 1]
                 trs.append(max(h - l, abs(h - pc), abs(l - pc)))
-            if trs and last > 0:
+            if trs:
                 atr_pct = (sum(trs) / len(trs)) / last
         return YahooStats(
             mom_5d_bps=mom,
@@ -615,14 +613,13 @@ class AlphaEngine:
                 investable *= 0.55  # wait for a tick of life before going all-in
         decay = 0.68 if regime == "RISK_ON" else 0.82
         raw = [decay**i for i in range(len(picks))]
-        total = sum(raw)
-        raw = [x / total for x in raw]
         if regime == "PANIC":
             # Size into the dump, not into the rank — but only when names are actually red.
             depths = [max(0.0, -scores[s].day_bps) for s in picks]
-            total = sum(depths)
-            if total > 0:
-                raw = [d / total for d in depths]
+            if sum(depths) > 0:
+                raw = depths
+        total = sum(raw)
+        raw = [x / total for x in raw]
 
         sleeve_used: dict[str, float] = defaultdict(float)
         weights: dict[str, float] = {}
@@ -638,12 +635,11 @@ class AlphaEngine:
         return weights
 
     def trail_bps(self, symbol: str) -> int:
-        sleeve = UNIVERSE.get(symbol, "")
+        base = TRAIL_STOP_BPS.get(UNIVERSE[symbol], TRAIL_STOP_DEFAULT)
         atr = self.state.yahoo.get(symbol)
-        base = TRAIL_STOP_BPS.get(sleeve, TRAIL_STOP_DEFAULT)
         if atr and atr.atr_pct > 0:
             # Wider trail on violent names so we don't get shaken out of the meat.
-            return base + int(min(400, max(0, atr.atr_pct * 10_000 * 0.35)))
+            return base + int(min(400, atr.atr_pct * 3_500))
         return base
 
     def should_stop(self, holding: dict, quote: Quote) -> str | None:
@@ -654,30 +650,26 @@ class AlphaEngine:
         if cost > 0 and (quote.price - cost) * 10_000 <= -HARD_STOP_BPS * cost:
             return "hard-stop"
         trail = self.trail_bps(symbol)
-        if peak > 0 and (peak - quote.price) * 10_000 >= trail * peak:
-            # Only trail after the name has actually worked, otherwise a fresh
-            # buy that immediately ticks down would get stopped for noise.
-            if cost > 0 and (peak - cost) * 10_000 >= 80 * cost:
-                return "trail-stop"
+        # Only trail after the name has actually worked, otherwise a fresh
+        # buy that immediately ticks down would get stopped for noise.
+        if (
+            (peak - quote.price) * 10_000 >= trail * peak
+            and cost > 0
+            and (peak - cost) * 10_000 >= 80 * cost
+        ):
+            return "trail-stop"
         return None
 
     def keep_winner(self, holding: dict, quote: Quote, in_target: bool) -> bool:
-        if in_target:
-            return False
         cost = int(holding.get("purchase_price") or 0)
-        if cost <= 0:
-            return False
-        pnl_bps = (quote.price - cost) * 10_000 / cost
-        return pnl_bps >= WINNER_KEEP_BPS
+        return not in_target and cost > 0 and (quote.price - cost) * 10_000 / cost >= WINNER_KEEP_BPS
 
     def cancel_stale(self, pending: list[dict], keep: set[tuple[str, str]]) -> None:
         for trade in pending:
             symbol = str(trade.get("stock_symbol") or "").upper()
             action = str(trade.get("action") or "").upper()
             trade_id = str(trade.get("id") or "")
-            if not trade_id:
-                continue
-            if (symbol, action) in keep:
+            if not trade_id or (symbol, action) in keep:
                 continue
             try:
                 self.api.cancel(trade_id)
