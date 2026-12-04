@@ -154,18 +154,6 @@ def cents(amount: int) -> str:
     return f"{sign}${amount // 100:,}.{amount % 100:02d}"
 
 
-def bps_to_pct(bps: float) -> float:
-    return bps / 100.0
-
-
-def now_ny() -> datetime:
-    return datetime.now(NY)
-
-
-def clamp(x: float, lo: float, hi: float) -> float:
-    return lo if x < lo else hi if x > hi else x
-
-
 class BotError(RuntimeError):
     pass
 
@@ -434,12 +422,6 @@ def zscores(values: dict[str, float]) -> dict[str, float]:
     return {k: (v - mu) / sd for k, v in values.items()}
 
 
-def rank_weights(n: int, decay: float = 0.70) -> list[float]:
-    raw = [decay**i for i in range(n)]
-    total = sum(raw) or 1.0
-    return [x / total for x in raw]
-
-
 def session_phase(ts: datetime) -> str:
     minutes = ts.hour * 60 + ts.minute
     open_min = 9 * 60 + 30
@@ -634,7 +616,10 @@ class AlphaEngine:
             bounces = sum(1 for s in picks if scores[s].bounce)
             if bounces == 0:
                 investable *= 0.55  # wait for a tick of life before going all-in
-        raw = rank_weights(len(picks), decay=0.68 if regime == "RISK_ON" else 0.82)
+        decay = 0.68 if regime == "RISK_ON" else 0.82
+        raw = [decay**i for i in range(len(picks))]
+        total = sum(raw)
+        raw = [x / total for x in raw]
         if regime == "PANIC":
             # Size into the dump, not into the rank — but only when names are actually red.
             depths = [max(0.0, -scores[s].day_bps) for s in picks]
@@ -661,8 +646,7 @@ class AlphaEngine:
         base = TRAIL_STOP_BPS.get(sleeve, TRAIL_STOP_DEFAULT)
         if atr and atr.atr_pct > 0:
             # Wider trail on violent names so we don't get shaken out of the meat.
-            vol_boost = int(clamp(atr.atr_pct * 10_000 * 0.35, 0, 400))
-            return base + vol_boost
+            return base + int(min(400, max(0, atr.atr_pct * 10_000 * 0.35)))
         return base
 
     def should_stop(self, holding: dict, quote: Quote) -> str | None:
@@ -706,11 +690,11 @@ class AlphaEngine:
 
     def tick(self) -> int:
         if not self.api.market_open():
-            print(f"{now_ny():%H:%M:%S} ET  market closed — waiting.")
+            print(f"{datetime.now(NY):%H:%M:%S} ET  market closed — waiting.")
             self.state.save(STATE_PATH)
             return POLL_CLOSED_SECONDS
 
-        phase = session_phase(now_ny())
+        phase = session_phase(datetime.now(NY))
         account = self.api.account()
         holdings = {h["stock_symbol"].upper(): h for h in self.api.portfolio()}
         pending = self.api.pending()
@@ -741,16 +725,16 @@ class AlphaEngine:
         median = statistics.median(days)
         breadth = sum(1 for d in days if d > 0) / len(days)
         print(
-            f"{now_ny():%H:%M:%S} ET  {regime} {phase}  "
+            f"{datetime.now(NY):%H:%M:%S} ET  {regime} {phase}  "
             f"value={cents(nav)}  cash={cents(cash)}  "
             f"change={cents(int(account.get('change') or 0))}  "
-            f"breadth={breadth:.0%}  median={bps_to_pct(median):+.2f}%"
+            f"breadth={breadth:.0%}  median={median / 100:+.2f}%"
         )
         top = sorted(scores.values(), key=lambda s: s.z, reverse=True)[:8]
         print(
             "  leaders "
             + "  ".join(
-                f"{s.symbol} z={s.z:+.2f} d={bps_to_pct(s.day_bps):+.2f}%"
+                f"{s.symbol} z={s.z:+.2f} d={s.day_bps / 100:+.2f}%"
                 for s in top
             )
         )
