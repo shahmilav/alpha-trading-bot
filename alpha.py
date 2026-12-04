@@ -241,7 +241,7 @@ class StockSim:
         return self._request("GET", "/portfolio").get("holdings") or []
 
     def pending(self) -> list[dict]:
-        return self._request("GET", "/pending").get("trades") or []
+        return self._request("GET", "/pending") or []
 
     def market_open(self) -> bool:
         return bool(self._request("GET", "/market_status"))
